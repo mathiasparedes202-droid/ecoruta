@@ -1216,6 +1216,13 @@ keyframes spin {
     font-weight:600;
 }
 
+.qr-ok {
+    margin:8px 0 0;
+    color:#0b5e47;
+    font-size:12px;
+    font-weight:600;
+}
+
 .visually-hidden {
     position:absolute;
     width:1px;

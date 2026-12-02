@@ -36,6 +36,7 @@ const DeliveryConfirmationModal = ({ order, onClose, onConfirm }: Props) => {
   const needsCash = !order.pagado && (order.metodo_pago === 'efectivo' || order.metodo_pago === 'mixto');
   const recibido = Number(montoRecibido);
   const calcVuelto = (received: number) => (received > 0 ? Math.max(0, received - cashTarget) : 0);
+  const qrValido = code.trim() !== '' && isValidOrderQr(code.trim(), order.id_pedido);
 
   const handleScannedCode = (scannedCode: string) => {
     if (!isValidOrderQr(scannedCode, order.id_pedido)) {
@@ -229,6 +230,12 @@ const DeliveryConfirmationModal = ({ order, onClose, onConfirm }: Props) => {
                 autoFocus
               />
             </label>
+
+            {qrValido && (
+              <p className="qr-ok">
+                Código QR válido: corresponde al pedido #{order.id_pedido}.
+              </p>
+            )}
 
             {qrError && <p className="qr-error">{qrError}</p>}
           </>

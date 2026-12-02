@@ -55,6 +55,7 @@ export default function MyOrdersPage({ user, onNavigate }) {
               co2Ahorrado: Number(pedido.co2_ahorrado_kg ?? pedido.co2Ahorrado ?? 0),
               distanciaKm: pedido.distancia_km ?? pedido.distanciaKm ?? null,
               observaciones: pedido.observaciones ?? pedido.observaciones ?? null,
+              constanciaRecepcion: pedido.confirmacion_datos ?? pedido.confirmacionDatos ?? null,
               metodoPago: pedido.metodo_pago ?? pedido.metodoPago ?? 'efectivo',
               pagado: Number(pedido.pagado ?? 0) === 1,
               montoEfectivo: pedido.monto_efectivo ?? pedido.montoEfectivo ?? null,
@@ -957,6 +958,12 @@ export default function MyOrdersPage({ user, onNavigate }) {
                       <th style={{ textAlign: 'left' }}>Fecha entrega</th>
                       <td>{selectedOrder.fechaEntrega ?? '—'}</td>
                     </tr>
+                    {selectedOrder.constanciaRecepcion && (
+                      <tr>
+                        <th style={{ textAlign: 'left' }}>Constancia de recepción</th>
+                        <td>{selectedOrder.constanciaRecepcion}</td>
+                      </tr>
+                    )}
                     {selectedOrder.observaciones && (
                       <tr>
                         <th style={{ textAlign: 'left' }}>Observaciones</th>

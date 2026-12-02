@@ -410,9 +410,31 @@ function updateOrderStatus(int $orderId, array $body): array
             $pdo->rollBack();
             sendJson(['message' => 'Para cancelar un pedido contanos el motivo desde la opción "Cancelar pedido"'], 422);
         }
-        $dateSql = $newStatus === 4 ? ', fecha_entrega = NOW()' : ', fecha_entrega = NULL';
-        $update = $pdo->prepare("UPDATE pedidos SET id_estado = :status {$dateSql} WHERE id_pedido = :id");
-        $update->execute(['status' => $newStatus, 'id' => $orderId]);
+        $observacion = trim((string) ($body['observacion'] ?? ''));
+        if ($newStatus === 4) {
+            // La app envía la constancia en la observación: "Confirmación QR: ..."
+            // o "Firma digital ...". Se guarda también en pedidos para que el
+            // comercio pueda verla como comprobante de recepción.
+            $tipo = null;
+            if (preg_match('/^Confirmación QR/i', $observacion) === 1) {
+                $tipo = 'Código QR';
+            } elseif (preg_match('/^Firma digital/i', $observacion) === 1) {
+                $tipo = 'Firma Digital';
+            }
+            $update = $pdo->prepare(
+                'UPDATE pedidos SET id_estado = 4, fecha_entrega = NOW(),
+                    confirmacion_tipo = :tipo, confirmacion_datos = :datos
+                 WHERE id_pedido = :id'
+            );
+            $update->execute([
+                'tipo' => $tipo,
+                'datos' => $observacion !== '' ? $observacion : null,
+                'id' => $orderId,
+            ]);
+        } else {
+            $update = $pdo->prepare("UPDATE pedidos SET id_estado = :status, fecha_entrega = NULL WHERE id_pedido = :id");
+            $update->execute(['status' => $newStatus, 'id' => $orderId]);
+        }
 
         $userId = isset($body['id_usuario_cambio']) ? (int) $body['id_usuario_cambio'] : 1;
         $history = $pdo->prepare(
@@ -424,7 +446,7 @@ function updateOrderStatus(int $orderId, array $body): array
             'previous' => $order['id_estado'],
             'new' => $newStatus,
             'user' => $userId,
-            'note' => $body['observacion'] ?? null,
+            'note' => $observacion !== '' ? $observacion : null,
         ]);
         $pdo->commit();
     } catch (Throwable $error) {
