@@ -48,6 +48,7 @@ footer span { color: #a9c0b4; }
 .account-panel--forced { box-shadow: 0 18px 55px rgba(4,34,43,.25); max-width: 500px; }
 .account-panel h2 { font-size: 1.9rem; margin: 0 0 20px; }
 .account-intro { color: #64716b; line-height: 1.5; }
+.account-panel .primary-action { display: inline-block; margin-top: 10px; }
 .account-form { border-top: 1px solid #e3e6df; display: grid; gap: 12px; margin-top: 22px; padding-top: 20px; }
 .account-form h3 { font-size: 1rem; margin: 0 0 4px; }
 .account-form label { color: #64716b; display: grid; font-size: .8rem; font-weight: 700; gap: 6px; }
