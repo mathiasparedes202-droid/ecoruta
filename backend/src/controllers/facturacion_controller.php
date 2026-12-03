@@ -12,6 +12,68 @@ function soloAdmin(object $claims): void
     }
 }
 
+function facturaCommerceIdForClaims(object $claims): int
+{
+    $stmt = database()->prepare('SELECT id_comercio FROM comercios WHERE id_usuario = :user LIMIT 1');
+    $stmt->execute(['user' => (int) $claims->sub]);
+    $commerceId = $stmt->fetchColumn();
+    if ($commerceId === false) {
+        sendJson(['message' => 'Tu cuenta no tiene un comercio asociado'], 403);
+    }
+    return (int) $commerceId;
+}
+
+/**
+ * Admin: cualquier pedido. Comerciante: solo pedidos de su comercio.
+ */
+function assertOrderAccessForFactura(object $claims, int $orderId): void
+{
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 3) {
+        return;
+    }
+    if ($role !== 1) {
+        sendJson(['message' => 'No tenés permisos para facturar este pedido'], 403);
+    }
+
+    $stmt = database()->prepare('SELECT id_comercio FROM pedidos WHERE id_pedido = :id LIMIT 1');
+    $stmt->execute(['id' => $orderId]);
+    $order = $stmt->fetch();
+    if (!$order) {
+        sendJson(['message' => 'Pedido no encontrado'], 404);
+    }
+    if ((int) $order['id_comercio'] !== facturaCommerceIdForClaims($claims)) {
+        sendJson(['message' => 'Solo el comercio dueño del pedido puede facturarlo'], 403);
+    }
+}
+
+/**
+ * Admin: cualquier factura. Comerciante: solo facturas de pedidos de su comercio.
+ */
+function assertFacturaAccessForClaims(object $claims, int $facturaId): void
+{
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 3) {
+        return;
+    }
+    if ($role !== 1) {
+        sendJson(['message' => 'No tenés permisos para ver esta factura'], 403);
+    }
+
+    $stmt = database()->prepare(
+        'SELECT p.id_comercio FROM facturas f JOIN pedidos p ON p.id_pedido = f.id_pedido
+         WHERE f.id_factura = :id LIMIT 1'
+    );
+    $stmt->execute(['id' => $facturaId]);
+    $commerceId = $stmt->fetchColumn();
+    if ($commerceId === false) {
+        sendJson(['message' => 'Factura no encontrada'], 404);
+    }
+    if ((int) $commerceId !== facturaCommerceIdForClaims($claims)) {
+        sendJson(['message' => 'Solo el comercio dueño del pedido puede ver esta factura'], 403);
+    }
+}
+
 function listarTimbradosController(object $claims): never
 {
     soloAdmin($claims);
@@ -30,8 +92,9 @@ function actualizarTimbradoController(object $claims, int $id): never
     sendJson(actualizarTimbrado($id, requestBody()));
 }
 
-function timbradoVigenteController(): never
+function timbradoVigenteController(object $claims): never
 {
+    soloAdmin($claims);
     $pdo = database();
     $t = timbradoVigente($pdo);
     sendJson(['timbrado' => $t, 'alerta' => timbradoAlerta($pdo, $t)]);
@@ -42,6 +105,7 @@ function emitirFacturaController(object $claims, int $orderId): never
     if ($orderId <= 0) {
         sendJson(['message' => 'ID de pedido inválido'], 422);
     }
+    assertOrderAccessForFactura($claims, $orderId);
     $body = requestBody();
     // Validación de los campos del receptor (si vienen, deben ser coherentes).
     $ruc = trim((string) ($body['ruc_receptor'] ?? ''));
@@ -65,13 +129,22 @@ function emitirFacturaController(object $claims, int $orderId): never
     sendJson(emitirFacturaPorPedido($orderId, 'manual', (int) ($claims->sub ?? 0), $receptor), 201);
 }
 
-function historialFacturasController(): never
+function historialFacturasController(object $claims): never
 {
-    sendJson(historialFacturas($_GET));
+    $filtros = $_GET;
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 1) {
+        // El comerciante ve solo sus facturas, sin importar el filtro enviado.
+        $filtros['id_comercio'] = facturaCommerceIdForClaims($claims);
+    } elseif ($role !== 3) {
+        sendJson(['message' => 'No tenés permisos para ver facturas'], 403);
+    }
+    sendJson(historialFacturas($filtros));
 }
 
-function verFacturaController(int $id): never
+function verFacturaController(object $claims, int $id): never
 {
+    assertFacturaAccessForClaims($claims, $id);
     $fac = facturaConItems($id);
     if (!$fac) {
         sendJson(['message' => 'Factura no encontrada'], 404);
@@ -81,6 +154,7 @@ function verFacturaController(int $id): never
 
 function anularFacturaController(object $claims, int $id): never
 {
+    soloAdmin($claims);
     $body = requestBody();
     sendJson(anularFactura($id, (string) ($body['motivo'] ?? ''), (int) ($claims->sub ?? 0)));
 }
@@ -119,6 +193,13 @@ function normalizarImportesFactura(array $fac, float $tarifaPedido): array
 
 function kudeFacturaController(int $id): never
 {
+    // El QR incluye un token HMAC propio de esta factura. Sin token válido no
+    // se expone el comprobante: el enlace no es adivinable ni reutilizable.
+    $token = (string) ($_GET['token'] ?? '');
+    if (!facturaQrTokenValido($id, $token)) {
+        sendJson(['message' => 'Enlace de verificación inválido o vencido'], 403);
+    }
+
     // El QR apunta al documento: por defecto se entrega el PDF real.
     // Con ?formato=html se ve la misma factura en HTML, y ese HTML también
     // sirve de respaldo si el servidor no puede generar el PDF.
@@ -532,6 +613,7 @@ function deliveryFacturaFile(int $idFactura, string $mode, bool $silencioso = fa
 
 function facturaHtmlController(object $claims, int $id): never
 {
+    assertFacturaAccessForClaims($claims, $id);
     $tmp = deliveryFacturaFile($id, 'html');
     $html = @file_get_contents($tmp);
     @unlink($tmp);
@@ -545,6 +627,7 @@ function facturaHtmlController(object $claims, int $id): never
 
 function facturaPdfController(object $claims, int $id): never
 {
+    assertFacturaAccessForClaims($claims, $id);
     $tmp = deliveryFacturaFile($id, 'pdf');
     if (!is_file($tmp)) {
         sendJson(['message' => 'No se pudo generar el PDF'], 500);

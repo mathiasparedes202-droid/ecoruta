@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/jwt.php';
 require_once __DIR__ . '/../middleware/cors.php';
 require_once __DIR__ . '/../middleware/request.php';
 require_once __DIR__ . '/../../vendor/autoload.php';
+require_once __DIR__ . '/audit_service.php';
 
 use Firebase\JWT\JWT;
 use PHPMailer\PHPMailer\PHPMailer;
@@ -36,6 +37,65 @@ function authenticatedUser(int $userId): array
     }
     return $user;
 }
+/**
+ * Política de contraseñas de EcoRuta: 8–72 caracteres, mayúscula, minúscula,
+ * número y símbolo. Además no puede contener datos personales de la cuenta.
+ * Devuelve el primer problema encontrado o null si cumple.
+ */
+function passwordPolicyMessage(string $password, array $context = []): ?string
+{
+    $length = strlen($password);
+    if ($length < 8 || $length > 72) {
+        return 'La contraseña debe tener entre 8 y 72 caracteres';
+    }
+    if (!preg_match('/[A-Z]/', $password)) {
+        return 'La contraseña debe incluir al menos una letra mayúscula';
+    }
+    if (!preg_match('/[a-z]/', $password)) {
+        return 'La contraseña debe incluir al menos una letra minúscula';
+    }
+    if (!preg_match('/\d/', $password)) {
+        return 'La contraseña debe incluir al menos un número';
+    }
+    if (!preg_match('/[^A-Za-z0-9]/', $password)) {
+        return 'La contraseña debe incluir al menos un símbolo (ej: #, $, !, ?)';
+    }
+
+    // Datos personales: nombre, apellido, correo o documento. Se comparan
+    // tokens de 4+ caracteres para no rechazar contraseñas por una letra suelta.
+    $tokens = [];
+    $email = mb_strtolower(trim((string) ($context['correo'] ?? '')));
+    if ($email !== '' && str_contains($email, '@')) {
+        $tokens[] = strstr($email, '@', true);
+    }
+    $name = (string) ($context['nombre_completo'] ?? '');
+    foreach (preg_split('/[^a-zA-Z0-9]+/u', $name) ?: [] as $part) {
+        $tokens[] = $part;
+    }
+    $document = trim((string) ($context['documento_identidad'] ?? ''));
+    if ($document !== '') {
+        $tokens[] = $document;
+    }
+
+    $lowerPassword = mb_strtolower($password);
+    foreach (array_unique($tokens) as $token) {
+        $token = mb_strtolower(trim((string) $token));
+        if (mb_strlen($token) >= 4 && str_contains($lowerPassword, $token)) {
+            return 'La contraseña no debe contener tu nombre, correo o documento';
+        }
+    }
+
+    return null;
+}
+
+function validatePasswordPolicy(string $password, array $context = []): void
+{
+    $error = passwordPolicyMessage($password, $context);
+    if ($error !== null) {
+        sendJson(['message' => $error], 422);
+    }
+}
+
 function updateRepartidorStatus(int $userId, array $body): array
 {
     $pdo = database();
@@ -133,14 +193,22 @@ function changePassword(int $userId, array $body): array
         sendJson(['message' => 'La contraseña actual no coincide'], 422);
     }
     setNewPassword($userId, (string) $body['nueva_contraseña']);
+    auditEvent('password_cambiada', [
+        'id_usuario' => $userId,
+        'detalle' => 'El usuario cambió su propia contraseña',
+    ]);
     return ['message' => '¡Contraseña actualizada!'];
 }
 
 function setNewPassword(int $userId, string $password): void
 {
-    if (strlen($password) < 8) {
-        sendJson(['message' => 'La contraseña debe tener al menos 8 caracteres'], 422);
-    }
+    $statement = database()->prepare(
+        'SELECT correo, nombre_completo, documento_identidad FROM usuarios WHERE id_usuario = :id LIMIT 1'
+    );
+    $statement->execute(['id' => $userId]);
+    $context = $statement->fetch() ?: [];
+    validatePasswordPolicy($password, $context);
+
     database()->prepare(
         'UPDATE usuarios SET contraseña_hash = :hash, debe_cambiar_contraseña = FALSE WHERE id_usuario = :id'
     )->execute(['hash' => password_hash($password, PASSWORD_DEFAULT), 'id' => $userId]);
@@ -175,6 +243,11 @@ function requestPasswordReset(array $body): array
             ->execute(['token' => hash('sha256', $plainToken)]);
         throw $error;
     }
+    auditEvent('recuperacion_solicitada', [
+        'id_usuario' => (int) $user['id_usuario'],
+        'correo' => $email,
+        'detalle' => 'Se envió un enlace de recuperación de contraseña',
+    ]);
     return $response;
 }
 
@@ -238,6 +311,10 @@ function resetPassword(array $body): array
     setNewPassword((int) $reset['id_usuario'], (string) $body['nueva_contraseña']);
     database()->prepare('UPDATE recuperacion_contraseñas SET usado = TRUE, usado_en = NOW() WHERE id_recuperacion = :id')
         ->execute(['id' => $reset['id_recuperacion']]);
+    auditEvent('password_restablecida', [
+        'id_usuario' => (int) $reset['id_usuario'],
+        'detalle' => 'Contraseña restablecida con token de recuperación',
+    ]);
     return ['message' => '¡Contraseña restablecida!'];
 }
 

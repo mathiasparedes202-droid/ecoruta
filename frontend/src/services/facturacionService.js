@@ -42,13 +42,14 @@ export const fetchFactura = (id) => request(`/api/facturas/${id}`);
 export const emitirFacturaPedido = (idPedido, data = {}) => request(`/api/pedidos/${idPedido}/factura`, 'POST', data);
 export const anularFactura = (id, motivo) => request(`/api/facturas/${id}/anular`, 'POST', { motivo });
 
-// KuDE imprimible (misma sesión: el token va por access_token porque es una pestaña nueva)
-export function kudeUrl(id) {
-  const token = localStorage.getItem('ecoruta_token');
-  return `${API_BASE}/api/facturas/${id}/kude`;
+// KuDE imprimible. El backend devuelve un enlace firmado (kude_url) para cada
+// factura: se usa ese enlace si viene; si no, se arma la ruta y el backend
+// responderá 403 (protección contra acceso público sin token).
+export function kudeUrl(id, signedUrl) {
+  return signedUrl || `${API_BASE}/api/facturas/${id}/kude`;
 }
-export function openKude(id) {
-  window.open(kudeUrl(id), '_blank', 'noopener');
+export function openKude(id, signedUrl) {
+  window.open(kudeUrl(id, signedUrl), '_blank', 'noopener');
 }
 
 // HTML/PDF del motor factura-py (requieren login: se pasa access_token en query)

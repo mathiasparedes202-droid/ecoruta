@@ -280,7 +280,7 @@ errores en consola.
 | ¿De dónde sale 0,180 kg CO₂/km? | Es el factor centralizado en `orders_service.php`. `[COMPLETAR]` la fuente en la defensa si se exige cita. |
 | ¿Cuánta cobertura hay? | Hay 8 pruebas de QR y offline en la app móvil; no se mide cobertura global todavía. |
 | ¿Cómo se protege el dinero? | Cálculo en backend, IVA extraído, importes enteros, validación de pago y vuelto, y pruebas contra el PDF real. |
-| ¿Qué falta para producción? | SIFEN real, monitoreo/alertas, respaldo de base, revisión de seguridad y pruebas de carga. |
+| ¿Qué falta para producción? | SIFEN real, monitoreo/alertas, revisión de seguridad y pruebas de carga. El respaldo diario de la base ya está implementado en `tools/backup_ecoruta.ps1` (ver `docs/07-respaldo-base-datos.md`). |
 
 ## 6.8 Plan de contingencia
 

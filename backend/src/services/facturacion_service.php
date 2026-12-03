@@ -150,12 +150,34 @@ function appBaseUrl(): string
 }
 
 /**
- * URL pública de la vista KuDE de una factura. Es la que codifica el QR:
- * escanearlo abre el comprobante de vuelta en el navegador.
+ * Secreto usado para firmar los enlaces públicos del KuDE. Reutiliza el
+ * JWT_SECRET del backend: si no está configurado, usa un fallback local para
+ * no romper el entorno de desarrollo (en producción SIEMPRE debe estar).
+ */
+function facturaQrSecret(): string
+{
+    $secret = trim((string) (getenv('JWT_SECRET') ?: ($_ENV['JWT_SECRET'] ?? '')));
+    return $secret !== '' ? $secret : 'ecoruta-kude-local-dev-secret';
+}
+
+function facturaQrToken(int $idFactura): string
+{
+    return hash_hmac('sha256', 'kude|' . $idFactura, facturaQrSecret());
+}
+
+function facturaQrTokenValido(int $idFactura, string $token): bool
+{
+    return $token !== '' && hash_equals(facturaQrToken($idFactura), $token);
+}
+
+/**
+ * URL pública firmada de la vista KuDE de una factura. Es la que codifica el
+ * QR: escanearlo abre el comprobante sin necesidad de iniciar sesión, pero
+ * solo con el token HMAC de esa factura (no se puede adivinar ni reutilizar).
  */
 function facturaPublicUrl(int $idFactura): string
 {
-    return appBaseUrl() . '/api/facturas/' . $idFactura . '/kude';
+    return appBaseUrl() . '/api/facturas/' . $idFactura . '/kude?token=' . facturaQrToken($idFactura);
 }
 
 /**
@@ -416,7 +438,12 @@ function historialFacturas(array $f): array
     $sql .= " ORDER BY f.id_factura DESC LIMIT $limit";
     $st = $pdo->prepare($sql);
     $st->execute($params);
-    return $st->fetchAll(PDO::FETCH_ASSOC);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($rows as &$row) {
+        $row['kude_url'] = facturaPublicUrl((int) $row['id_factura']);
+    }
+    unset($row);
+    return $rows;
 }
 
 function facturaConItems(int $idFactura): ?array
@@ -440,5 +467,6 @@ function facturaConItems(int $idFactura): ?array
     $au = $pdo->prepare('SELECT * FROM factura_auditoria WHERE id_factura = :id ORDER BY fecha');
     $au->execute(['id' => $idFactura]);
     $fac['auditoria'] = $au->fetchAll(PDO::FETCH_ASSOC);
+    $fac['kude_url'] = facturaPublicUrl((int) $fac['id_factura']);
     return $fac;
 }

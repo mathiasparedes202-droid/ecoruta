@@ -20,6 +20,7 @@ require_once __DIR__ . '/src/middleware/not_found.php';
 require_once __DIR__ . '/src/controllers/auth_controller.php';
 require_once __DIR__ . '/src/controllers/account_controller.php';
 require_once __DIR__ . '/src/controllers/admin_controller.php';
+require_once __DIR__ . '/src/services/audit_service.php';
 require_once __DIR__ . '/src/controllers/orders_controller.php';
 require_once __DIR__ . '/src/controllers/clientes_controller.php';
 require_once __DIR__ . '/src/controllers/metrics_controller.php';
@@ -57,10 +58,10 @@ if ($method === 'GET' && $path === '/api/health') {
     $mailFormatReady = filter_var($mailUser, FILTER_VALIDATE_EMAIL)
         && strlen($mailPassword) === 16
         && !str_contains($mailUser, 'TU_CORREO');
+    // Endpoint de salud: no expone nombres de base ni rutas internas.
     sendJson([
         'status' => 'ok',
         'service' => 'ecoruta-api',
-        'database' => 'ecoruta_db',
         'mail_configured' => $mailFormatReady,
     ]);
 }
@@ -131,6 +132,10 @@ if ($method === 'GET' && $path === '/api/admin/repartidores') {
     getRepartidores(requireAuth());
 }
 
+if ($method === 'GET' && $path === '/api/admin/auditoria') {
+    getAuditLog(requireAuth());
+}
+
 if ($method === 'GET' && $path === '/api/clientes') {
     getClientes(requireAuth());
 }
@@ -151,21 +156,21 @@ if ($method === 'DELETE' && preg_match('#^/api/clientes/(\\d+)$#', $path, $match
     removeCliente(requireAuth(), (int) $matches[1]);
 }
 
-// Rutas de Pedidos / Entregas en base de datos ecoruta_db
+// Rutas de Pedidos / Entregas en base de datos ecoruta_db (siempre con sesión)
 if ($method === 'GET' && ($path === '/api/orders' || $path === '/api/orders/')) {
-    getOrders();
+    getOrders(requireAuth());
 }
 
 if ($method === 'GET' && preg_match('#^/api/commerce/(\d+)/orders$#', $path, $matches)) {
-    getOrdersByCommerce((int) $matches[1]);
+    getOrdersByCommerce(requireAuth(), (int) $matches[1]);
 }
 
 if ($method === 'POST' && $path === '/api/orders') {
-    storeOrder();
+    storeOrder(requireAuth());
 }
 
 if ($method === 'PATCH' && preg_match('#^/api/orders/(\\d+)/status$#', $path, $matches)) {
-    changeOrderStatus((int) $matches[1]);
+    changeOrderStatus(requireAuth(), (int) $matches[1]);
 }
 
 if ($method === 'PATCH' && preg_match('#^/api/orders/(\\d+)$#', $path, $matches)) {
@@ -173,7 +178,7 @@ if ($method === 'PATCH' && preg_match('#^/api/orders/(\\d+)$#', $path, $matches)
 }
 
 if ($method === 'PATCH' && preg_match('#^/api/orders/(\\d+)/assign$#', $path, $matches)) {
-    assignOrder((int) $matches[1]);
+    assignOrder(requireAuth(), (int) $matches[1]);
 }
 
 if ($method === 'PATCH' && preg_match('#^/api/orders/(\\d+)/cancel$#', $path, $matches)) {
@@ -223,6 +228,8 @@ if ($method === 'PATCH' && preg_match('#^/api/notificaciones/(\\d+)/leida$#', $p
 }
 
 if ($method === 'GET' && $path === '/api/metrics') {
+    $claims = requireAuth();
+    requireRole($claims, [3], 'Solo un administrador puede consultar las métricas');
     getDailyMetrics();
 }
 
@@ -237,13 +244,13 @@ if ($method === 'PUT' && preg_match('#^/api/timbrados/(\\d+)$#', $path, $matches
     actualizarTimbradoController(requireAuth(), (int) $matches[1]);
 }
 if ($method === 'GET' && $path === '/api/timbrados/vigente') {
-    timbradoVigenteController();
+    timbradoVigenteController(requireAuth());
 }
 if ($method === 'POST' && preg_match('#^/api/pedidos/(\\d+)/factura$#', $path, $matches)) {
     emitirFacturaController(requireAuth(), (int) $matches[1]);
 }
 if ($method === 'GET' && ($path === '/api/facturas' || $path === '/api/facturas/')) {
-    historialFacturasController();
+    historialFacturasController(requireAuth());
 }
 if ($method === 'GET' && preg_match('#^/api/facturas/(\\d+)/kude$#', $path, $matches)) {
     kudeFacturaController((int) $matches[1]);
@@ -255,7 +262,7 @@ if ($method === 'GET' && preg_match('#^/api/facturas/(\\d+)/pdf$#', $path, $matc
     facturaPdfController(requireAuth(), (int) $matches[1]);
 }
 if ($method === 'GET' && preg_match('#^/api/facturas/(\\d+)$#', $path, $matches)) {
-    verFacturaController((int) $matches[1]);
+    verFacturaController(requireAuth(), (int) $matches[1]);
 }
 if ($method === 'POST' && preg_match('#^/api/facturas/(\\d+)/anular$#', $path, $matches)) {
     anularFacturaController(requireAuth(), (int) $matches[1]);

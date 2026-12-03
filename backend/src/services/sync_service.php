@@ -235,10 +235,10 @@ function syncApplyOneReplay(PDO $pdo, array $rep, object $claims): array
                 updateOrderPayment($id, $claims, $payload);
                 break;
             case 'estado':
-                updateOrderStatus($id, $payload);
+                updateOrderStatus($id, $claims, $payload);
                 break;
             case 'assign':
-                assignOrderToRepartidor($id, $payload);
+                assignOrderToRepartidor($id, $claims, $payload);
                 break;
             case 'cancel':
                 cancelOrder($id, $claims, $payload);

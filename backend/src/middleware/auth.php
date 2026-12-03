@@ -44,6 +44,19 @@ function requireAuth(): object
     }
 }
 
+/**
+ * Exige que el token pertenezca a uno de los roles indicados.
+ * Roles de EcoRuta: 1 = Comerciante, 2 = Repartidor, 3 = Administrador.
+ */
+function requireRole(object $claims, array $roles, string $message = 'No tenés permisos para realizar esta acción'): void
+{
+    $role = (int) ($claims->rol ?? 0);
+    $allowed = array_map('intval', $roles);
+    if (!in_array($role, $allowed, true)) {
+        sendJson(['message' => $message], 403);
+    }
+}
+
 function optionalAuth(): ?object
 {
     $header = authorizationHeader();

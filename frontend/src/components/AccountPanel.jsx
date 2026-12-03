@@ -4,6 +4,7 @@ import 'leaflet-control-geocoder';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet-control-geocoder/dist/Control.Geocoder.css';
 import { updatePassword, updateProfile, updateCommerce } from '../services/accountService.js';
+import { passwordPolicyError, PASSWORD_POLICY_HINT } from '../lib/passwordPolicy.js';
 
 const CONCEPCION_CENTER = [-23.4025, -57.4443];
 const LOCATION_MARKER = L.divIcon({
@@ -97,7 +98,10 @@ export default function AccountPanel({ user, forced = false, onUpdated }) {
   }
 
   async function savePassword(event) {
-    event.preventDefault(); setLoading(true); setMessage('');
+    event.preventDefault();
+    const passwordError = passwordPolicyError(passwords.nueva_contraseña);
+    if (passwordError) { setMessage(passwordError); return; }
+    setLoading(true); setMessage('');
     try { await updatePassword(passwords); setPasswords({ contraseña_actual: '', nueva_contraseña: '' }); setMessage('Contraseña actualizada correctamente.'); onUpdated({ ...user, debe_cambiar_contraseña: 0 }); }
     catch (error) { setMessage(error.message); } finally { setLoading(false); }
   }
@@ -177,6 +181,7 @@ export default function AccountPanel({ user, forced = false, onUpdated }) {
       <label>
         Nueva contraseña
         <input type="password" value={passwords.nueva_contraseña} onChange={(event) => setPasswords({ ...passwords, nueva_contraseña: event.target.value })} required minLength="8" />
+        <small>{PASSWORD_POLICY_HINT}</small>
       </label>
       <button type="submit" className="primary-action" disabled={loading}>
         Actualizar contraseña

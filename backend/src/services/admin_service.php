@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/account_service.php';
+require_once __DIR__ . '/audit_service.php';
 
 /**
  * Gestión del equipo (solo rol 3): listar usuarios, activar/desactivar cuentas,
@@ -29,7 +30,7 @@ function listUsers(): array
     )->fetchAll();
 }
 
-function setUserStatus(int $userId, array $body): array
+function setUserStatus(object $claims, int $userId, array $body): array
 {
     if (!array_key_exists('activo', $body) && !array_key_exists('id_rol', $body)) {
         sendJson(['message' => 'No hay cambios para aplicar'], 422);
@@ -39,11 +40,15 @@ function setUserStatus(int $userId, array $body): array
     }
 
     $pdo = database();
-    $target = $pdo->prepare('SELECT id_rol, correo FROM usuarios WHERE id_usuario = :id LIMIT 1');
+    $target = $pdo->prepare('SELECT id_rol, correo, activo, nombre_completo FROM usuarios WHERE id_usuario = :id LIMIT 1');
     $target->execute(['id' => $userId]);
-    if (!$target->fetch()) {
+    $before = $target->fetch();
+    if (!$before) {
         sendJson(['message' => 'Usuario no encontrado'], 404);
     }
+
+    $actorId = (int) ($claims->sub ?? 0);
+    $actorRole = (int) ($claims->rol ?? 0);
 
     if (isset($body['id_rol'])) {
         $role = (int) $body['id_rol'];
@@ -54,12 +59,26 @@ function setUserStatus(int $userId, array $body): array
         }
         $pdo->prepare('UPDATE usuarios SET id_rol = :role WHERE id_usuario = :id')
             ->execute(['role' => $role, 'id' => $userId]);
+        if ((int) $before['id_rol'] !== $role) {
+            auditEvent('rol_usuario_cambiado', [
+                'id_usuario' => $actorId,
+                'id_rol' => $actorRole,
+                'detalle' => "Usuario #{$userId} ({$before['correo']}): rol {$before['id_rol']} -> {$role}",
+            ]);
+        }
     }
 
     if (isset($body['activo'])) {
         $active = in_array((string) $body['activo'], ['1', 'true'], true) || $body['activo'] === true;
         $pdo->prepare('UPDATE usuarios SET activo = :active WHERE id_usuario = :id')
             ->execute(['active' => $active ? 1 : 0, 'id' => $userId]);
+        if ((bool) $before['activo'] !== $active) {
+            auditEvent('estado_usuario_cambiado', [
+                'id_usuario' => $actorId,
+                'id_rol' => $actorRole,
+                'detalle' => "Usuario #{$userId} ({$before['correo']}): " . ($active ? 'activado' : 'desactivado'),
+            ]);
+        }
     }
 
     return [
@@ -119,7 +138,7 @@ function listRepartidores(): array
     );
 }
 
-function createUserByAdministrator(array $body): array
+function createUserByAdministrator(object $claims, array $body): array
 {
     requireFields($body, ['nombre_completo', 'documento_identidad', 'correo', 'contraseña', 'id_rol']);
 
@@ -132,9 +151,11 @@ function createUserByAdministrator(array $body): array
     if (strlen($name) < 3 || strlen($document) < 5 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         sendJson(['message' => 'Revisá los datos del usuario: el nombre, el documento y el correo deben ser válidos'], 422);
     }
-    if (strlen($password) < 8) {
-        sendJson(['message' => 'La contraseña debe tener al menos 8 caracteres'], 422);
-    }
+    validatePasswordPolicy($password, [
+        'correo' => $email,
+        'nombre_completo' => $name,
+        'documento_identidad' => $document,
+    ]);
 
     $roles = database()->prepare('SELECT id_rol FROM roles WHERE id_rol = :role LIMIT 1');
     $roles->execute(['role' => $role]);
@@ -142,8 +163,10 @@ function createUserByAdministrator(array $body): array
         sendJson(['message' => 'El rol seleccionado no existe'], 422);
     }
 
+    $pdo = database();
+    $pdo->beginTransaction();
     try {
-        $statement = database()->prepare(
+        $statement = $pdo->prepare(
             'INSERT INTO usuarios (id_rol, correo, contraseña_hash, documento_identidad, nombre_completo, telefono, activo, debe_cambiar_contraseña)
              VALUES (:role, :email, :password, :document, :name, :phone, TRUE, TRUE)'
         );
@@ -155,12 +178,51 @@ function createUserByAdministrator(array $body): array
             'name' => $name,
             'phone' => trim((string) ($body['telefono'] ?? '')) ?: null,
         ]);
+        $newUserId = (int) $pdo->lastInsertId();
+
+        // Igual que el auto-registro: cada rol recibe su perfil operativo para
+        // que pueda empezar a trabajar sin quedar bloqueado por el control de
+        // pertenencia (comercio del pedido / repartidor asignado).
+        if ($role === 1) {
+            $pdo->prepare(
+                'INSERT INTO comercios (id_usuario, razon_social, ruc, direccion_origen, ciudad, tarifa_base)
+                 VALUES (:user, :name, :document, :address, :city, :fee)'
+            )->execute([
+                'user' => $newUserId,
+                'name' => $name,
+                'document' => $document,
+                'address' => 'Dirección por configurar',
+                'city' => 'Concepción',
+                'fee' => 12000,
+            ]);
+        } elseif ($role === 2) {
+            $vehicle = trim((string) ($body['tipo_vehiculo'] ?? ''));
+            if (!in_array($vehicle, ['Bicicleta', 'Vehículo Eléctrico'], true)) {
+                $vehicle = 'Bicicleta';
+            }
+            $pdo->prepare(
+                'INSERT INTO repartidores (id_usuario, tipo_vehiculo, matricula, disponible)
+                 VALUES (:user, :vehicle, :matricula, 1)'
+            )->execute([
+                'user' => $newUserId,
+                'vehicle' => $vehicle,
+                'matricula' => trim((string) ($body['matricula'] ?? '')) ?: null,
+            ]);
+        }
+        $pdo->commit();
     } catch (PDOException $error) {
+        $pdo->rollBack();
         if ($error->getCode() === '23000') {
             sendJson(['message' => 'Ya existe un usuario con ese correo o documento'], 409);
         }
         throw $error;
     }
 
-    return authenticatedUser((int) database()->lastInsertId());
+    auditEvent('usuario_creado', [
+        'id_usuario' => (int) ($claims->sub ?? 0),
+        'id_rol' => (int) ($claims->rol ?? 0),
+        'detalle' => "Administrador creó al usuario #{$newUserId} ({$email}) con rol {$role}",
+    ]);
+
+    return authenticatedUser($newUserId);
 }

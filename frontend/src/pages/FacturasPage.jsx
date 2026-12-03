@@ -170,7 +170,7 @@ export default function FacturasPage({ user }) {
                 <td><span className={`facturas-estado facturas-estado--${Number(f.pedido_pagado) === 1 ? 'ok' : 'pendiente'}`}>{Number(f.pedido_pagado) === 1 ? 'Pagado' : 'Pendiente'}</span></td>
                 <td className="facturas-acciones">
                   <button type="button" onClick={() => verDetalle(f.id_factura)}>Ver</button>
-                  <button type="button" onClick={() => openKude(f.id_factura)}>KuDE</button>
+                  <button type="button" onClick={() => openKude(f.id_factura, f.kude_url)}>KuDE</button>
                   <button type="button" onClick={() => openFacturaPdf(f.id_factura)}>PDF</button>
                   {f.estado === 'Vigente' && <button type="button" onClick={() => anular(f.id_factura)} disabled={enviando}>Anular</button>}
                 </td>
@@ -201,7 +201,7 @@ export default function FacturasPage({ user }) {
             <p>Total: <strong>₲ {formatGs(detail.total)}</strong> · Gravada 10%: ₲ {formatGs(detail.gravada_10)} · IVA 10%: ₲ {formatGs(detail.iva_10)}</p>
             <p><small>CDC (control interno): {String(detail.cdc || '').slice(0, 24)}…</small></p>
             <div className="facturas-acciones">
-              <button type="button" className="primary-action" onClick={() => openKude(detail.id_factura)}>Abrir KuDE / Imprimir</button>
+              <button type="button" className="primary-action" onClick={() => openKude(detail.id_factura, detail.kude_url)}>Abrir KuDE / Imprimir</button>
               <button type="button" onClick={() => openFacturaHtml(detail.id_factura)}>Ver HTML</button>
               <button type="button" onClick={() => openFacturaPdf(detail.id_factura)}>Descargar PDF</button>
               {detail.estado === 'Vigente' && <button type="button" onClick={() => anular(detail.id_factura)} disabled={enviando}>Anular</button>}

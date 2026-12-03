@@ -5,32 +5,40 @@ declare(strict_types=1);
 require_once __DIR__ . '/../middleware/request.php';
 require_once __DIR__ . '/../services/orders_service.php';
 
-function getOrders(): never
+function getOrders(object $claims): never
 {
     $repartidorId = isset($_GET['repartidor_id']) && ctype_digit((string) $_GET['repartidor_id'])
         ? (int) $_GET['repartidor_id']
         : null;
-    sendJson(listOrders($repartidorId));
+    sendJson(listOrders($claims, $repartidorId));
 }
 
-function getOrdersByCommerce(int $commerceId): never
+function getOrdersByCommerce(object $claims, int $commerceId): never
 {
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 1) {
+        if ($commerceId !== orderCommerceIdForUser((int) $claims->sub)) {
+            sendJson(['message' => 'Solo podés ver los pedidos de tu comercio'], 403);
+        }
+    } elseif ($role !== 3) {
+        sendJson(['message' => 'No tenés permisos para ver estos pedidos'], 403);
+    }
     sendJson(listOrdersByCommerce($commerceId));
 }
 
-function storeOrder(): never
+function storeOrder(object $claims): never
 {
-    sendJson(createOrder(requestBody()), 201);
+    sendJson(createOrder(requestBody(), $claims), 201);
 }
 
-function changeOrderStatus(int $orderId): never
+function changeOrderStatus(object $claims, int $orderId): never
 {
-    sendJson(updateOrderStatus($orderId, requestBody()));
+    sendJson(updateOrderStatus($orderId, $claims, requestBody()));
 }
 
-function assignOrder(int $orderId): never
+function assignOrder(object $claims, int $orderId): never
 {
-    sendJson(assignOrderToRepartidor($orderId, requestBody()));
+    sendJson(assignOrderToRepartidor($orderId, $claims, requestBody()));
 }
 
 function cancelOrderController(object $claims, int $orderId): never

@@ -16,6 +16,8 @@ capturas) están marcados con **`[COMPLETAR]`** para no inventar evidencia.
 | I.4 Facturación Paraguay (Sprint 4) | [`04-facturacion-sifen-sprint-4.md`](04-facturacion-sifen-sprint-4.md) | Timbrado, IVA, CDC/QR, KuDE/PDF, brecha SIFEN |
 | I.5 DevOps y métricas (Sprint 5) | [`05-devops-metricas-sprint-5.md`](05-devops-metricas-sprint-5.md) | Ramas, commits, CI, Velocity/Burndown, DoD |
 | II.6–II.10 Demo en vivo | [`06-guia-demo-evaluacion.md`](06-guia-demo-evaluacion.md) | Guion de demo, checklist por eje y preguntas frecuentes |
+| Seguridad operativa | [`07-respaldo-base-datos.md`](07-respaldo-base-datos.md) | Respaldo diario con `mysqldump`, retención y restauración |
+| Manual de Seguridad | [`08-manual-seguridad-ecoruta.pdf`](08-manual-seguridad-ecoruta.pdf) | Manual corregido (PDF; fuente editable en `.docx` y `.md`) |
 
 Planilla de métricas: [`metricas/EcoRuta-Velocity.xlsx`](metricas/EcoRuta-Velocity.xlsx)
 (backlog, velocity con `=SUMAR.SI(...)`, burndown y gráfico).

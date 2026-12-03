@@ -35,12 +35,37 @@ function calcularTarifaEcologica(float $tarifaBase, float $distanceKm, float $we
 }
 
 /**
- * Lista pedidos. Si llega ?repartidor_id=<id>, devuelve SOLO los pedidos
- * de ese repartidor (sus entregas asignadas, en curso y pasadas). Sin el
- * parámetro se devuelven todos (uso general / admin).
+ * Comercio asociado a un usuario, o 403 si la cuenta no tiene uno.
  */
-function listOrders(?int $repartidorId = null): array
+function orderCommerceIdForUser(int $userId): int
 {
+    $stmt = database()->prepare('SELECT id_comercio FROM comercios WHERE id_usuario = :user LIMIT 1');
+    $stmt->execute(['user' => $userId]);
+    $commerceId = $stmt->fetchColumn();
+    if ($commerceId === false) {
+        sendJson(['message' => 'Tu cuenta no tiene un comercio asociado'], 403);
+    }
+    return (int) $commerceId;
+}
+
+/**
+ * Lista pedidos aplicando el alcance del rol autenticado:
+ * - Administrador (3): todos (puede filtrar por ?repartidor_id).
+ * - Comerciante (1): solo los pedidos de su comercio.
+ * - Repartidor (2): solo los pedidos asignados a su recorrido.
+ */
+function listOrders(object $claims, ?int $repartidorId = null): array
+{
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 1) {
+        return listOrdersByCommerce(orderCommerceIdForUser((int) $claims->sub));
+    }
+    if ($role === 2) {
+        $repartidorId = (int) repartidorDelUsuario((int) $claims->sub)['id_repartidor'];
+    } elseif ($role !== 3) {
+        sendJson(['message' => 'No tenés permisos para ver pedidos'], 403);
+    }
+
     $sql = 'SELECT p.*, e.nombre_estado, COALESCE(c.razon_social, "Comercio EcoRuta") AS razon_social,
                 c.lat AS origen_lat, c.lng AS origen_lng,
                 cl.nombre AS cliente_nombre, cl.telefono AS cliente_telefono, cl.lat AS cliente_lat, cl.lng AS cliente_lng
@@ -57,6 +82,29 @@ function listOrders(?int $repartidorId = null): array
     $stmt = database()->prepare($sql);
     $stmt->execute($repartidorId !== null ? ['repartidor' => $repartidorId] : []);
     return $stmt->fetchAll();
+}
+
+/**
+ * Valida que el usuario autenticado pueda ver/gestionar el pedido.
+ * Admin: cualquiera. Comerciante: solo pedidos de su comercio.
+ */
+function assertOrderAccessibleByClaims(int $orderId, object $claims): array
+{
+    $stmt = database()->prepare('SELECT id_comercio FROM pedidos WHERE id_pedido = :id LIMIT 1');
+    $stmt->execute(['id' => $orderId]);
+    $order = $stmt->fetch();
+    if (!$order) {
+        sendJson(['message' => 'Pedido no encontrado'], 404);
+    }
+
+    $role = (int) ($claims->rol ?? 0);
+    if ($role === 3) {
+        return $order;
+    }
+    if ($role === 1 && (int) $order['id_comercio'] === orderCommerceIdForUser((int) $claims->sub)) {
+        return $order;
+    }
+    sendJson(['message' => 'No tenés permisos para acceder a este pedido'], 403);
 }
 
 function listOrdersByCommerce(int $commerceId): array
@@ -78,19 +126,29 @@ function listOrdersByCommerce(int $commerceId): array
     return $statement->fetchAll();
 }
 
-function createOrder(array $body): array
+function createOrder(array $body, object $claims): array
 {
     requireFields($body, ['direccion_origen', 'direccion_destino']);
 
     $pdo = database();
+    $role = (int) ($claims->rol ?? 0);
+    if (!in_array($role, [1, 3], true)) {
+        sendJson(['message' => 'Solo un comercio puede registrar pedidos'], 403);
+    }
 
-    // Obtener un comercio válido por defecto si no se especificó
-    $commerceId = isset($body['id_comercio']) && (int) $body['id_comercio'] > 0 
-        ? (int) $body['id_comercio'] 
-        : (int) $pdo->query("SELECT id_comercio FROM comercios LIMIT 1")->fetchColumn();
+    // El comercio SIEMPRE se deriva del token para un comerciante: nunca se
+    // confía en id_comercio enviado desde el navegador. El admin sí puede
+    // indicar otro comercio (soporte), pero debe existir.
+    if ($role === 1) {
+        $commerceId = orderCommerceIdForUser((int) $claims->sub);
+    } else {
+        $commerceId = isset($body['id_comercio']) && (int) $body['id_comercio'] > 0
+            ? (int) $body['id_comercio']
+            : (int) $pdo->query("SELECT id_comercio FROM comercios LIMIT 1")->fetchColumn();
+    }
 
     if ($commerceId <= 0) {
-        // Crear comercio por defecto si no existe
+        // Crear comercio por defecto si no existe (solo arranque de demo).
         $pdo->exec("
             INSERT INTO usuarios (id_rol, correo, contraseña_hash, documento_identidad, nombre_completo, telefono, activo)
             VALUES (1, 'comercio.central@ecoruta.com', '\$2y\$10\$fHbh/jmDwyAu.JyRjibQ3.RxyPO8b5PI4T/cui1nxpr193AFczXwe', '80012345-1', 'EcoComercio Central', '+595 981 123456', TRUE)
@@ -103,6 +161,12 @@ function createOrder(array $body): array
             ON DUPLICATE KEY UPDATE razon_social = VALUES(razon_social)
         ");
         $commerceId = (int) $pdo->query("SELECT id_comercio FROM comercios LIMIT 1")->fetchColumn();
+    }
+
+    $commerceExists = $pdo->prepare('SELECT 1 FROM comercios WHERE id_comercio = :id LIMIT 1');
+    $commerceExists->execute(['id' => $commerceId]);
+    if (!$commerceExists->fetchColumn()) {
+        sendJson(['message' => 'El comercio indicado no existe'], 422);
     }
 
     $distance = isset($body['distancia_km']) ? (float) $body['distancia_km'] : 2.5;
@@ -249,8 +313,8 @@ function createOrder(array $body): array
         }
     }
 
-    // Registrar en historial_estados
-    $userId = isset($body['id_usuario']) ? (int) $body['id_usuario'] : 1;
+    // Registrar en historial_estados con el usuario real del token.
+    $userId = (int) $claims->sub;
     $history = $pdo->prepare(
         'INSERT INTO historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario_cambio, observacion)
          VALUES (:order, NULL, 1, :user, :note)'
@@ -303,8 +367,11 @@ function createOrder(array $body): array
     ];
 }
 
-function assignOrderToRepartidor(int $orderId, array $body): array
+function assignOrderToRepartidor(int $orderId, object $claims, array $body): array
 {
+    if ((int) ($claims->rol ?? 0) !== 3) {
+        sendJson(['message' => 'Solo un administrador puede asignar repartidores'], 403);
+    }
     requireFields($body, ['id_repartidor']);
     $repartidorId = (int) $body['id_repartidor'];
 
@@ -345,7 +412,7 @@ function assignOrderToRepartidor(int $orderId, array $body): array
         );
         $update->execute(['rep' => $repartidorId, 'id' => $orderId]);
 
-        $userId = isset($body['id_usuario_cambio']) ? (int) $body['id_usuario_cambio'] : 1;
+        $userId = (int) $claims->sub;
         $history = $pdo->prepare(
             'INSERT INTO historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario_cambio, observacion)
              VALUES (:order, :previous, 2, :user, :note)'
@@ -390,9 +457,14 @@ function assignOrderToRepartidor(int $orderId, array $body): array
     ];
 }
 
-function updateOrderStatus(int $orderId, array $body): array
+function updateOrderStatus(int $orderId, object $claims, array $body): array
 {
     requireFields($body, ['id_estado']);
+    $role = (int) ($claims->rol ?? 0);
+    if (!in_array($role, [2, 3], true)) {
+        sendJson(['message' => 'Solo el repartidor asignado o un administrador pueden cambiar el estado'], 403);
+    }
+    $userId = (int) $claims->sub;
     $pdo = database();
     $pdo->beginTransaction();
 
@@ -406,9 +478,27 @@ function updateOrderStatus(int $orderId, array $body): array
         }
 
         $newStatus = (int) $body['id_estado'];
+        if ($newStatus < 1 || $newStatus > 4) {
+            $pdo->rollBack();
+            sendJson(['message' => 'Estado de pedido inválido'], 422);
+        }
         if ($newStatus === 5) {
             $pdo->rollBack();
             sendJson(['message' => 'Para cancelar un pedido contanos el motivo desde la opción "Cancelar pedido"'], 422);
+        }
+
+        if ($role === 2) {
+            $repartidorId = (int) repartidorDelUsuario((int) $claims->sub)['id_repartidor'];
+            if ((int) $order['id_repartidor'] !== $repartidorId) {
+                $pdo->rollBack();
+                sendJson(['message' => 'Este pedido no está asignado a tu recorrido'], 403);
+            }
+            $estadoActual = (int) $order['id_estado'];
+            $permitidos = [1 => [2], 2 => [2, 3, 4], 3 => [4], 4 => []];
+            if (!in_array($newStatus, $permitidos[$estadoActual] ?? [], true)) {
+                $pdo->rollBack();
+                sendJson(['message' => 'Ese cambio de estado no corresponde al recorrido del pedido'], 422);
+            }
         }
         $observacion = trim((string) ($body['observacion'] ?? ''));
         if ($newStatus === 4) {
@@ -436,7 +526,6 @@ function updateOrderStatus(int $orderId, array $body): array
             $update->execute(['status' => $newStatus, 'id' => $orderId]);
         }
 
-        $userId = isset($body['id_usuario_cambio']) ? (int) $body['id_usuario_cambio'] : 1;
         $history = $pdo->prepare(
             'INSERT INTO historial_estados (id_pedido, id_estado_anterior, id_estado_nuevo, id_usuario_cambio, observacion)
              VALUES (:order, :previous, :new, :user, :note)'

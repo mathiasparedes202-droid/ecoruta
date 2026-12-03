@@ -4,6 +4,7 @@ import { Logo } from '../components/Logo';
 import { Button } from '../components/Button';
 import { Input, PasswordInput, Checkbox } from '../components/Input';
 import { requestRecovery, resetAccount } from '../services/accountService.js';
+import { passwordPolicyError, PASSWORD_POLICY_HINT } from '../lib/passwordPolicy.js';
 import { API_BASE } from '../services/env';
 import './login.css'
 
@@ -140,8 +141,9 @@ export default function AuthPanel({
       return;
     }
 
-    if (form.contraseña.length < 8) {
-      setMessage('La contraseña debe tener al menos 8 caracteres.');
+    const passwordError = passwordPolicyError(form.contraseña);
+    if (passwordError) {
+      setMessage(passwordError);
       return;
     }
 
@@ -231,6 +233,12 @@ export default function AuthPanel({
       resetForm.confirmar_contraseña
     ) {
       setMessage('Las contraseñas no coinciden.');
+      return;
+    }
+
+    const passwordError = passwordPolicyError(resetForm.nueva_contraseña);
+    if (passwordError) {
+      setMessage(passwordError);
       return;
     }
 
@@ -966,11 +974,15 @@ export default function AuthPanel({
                 <PasswordInput
                   label="Contraseña"
                   name="contraseña"
-                  placeholder="Mínimo 8 caracteres"
+                  placeholder="Mayúscula, minúscula, número y símbolo"
                   value={form.contraseña}
                   onChange={updateField}
                   required
                 />
+
+                <p className="text-xs text-text-muted -mt-3">
+                  {PASSWORD_POLICY_HINT}
+                </p>
 
 
                 {/* Terms */}
@@ -1282,7 +1294,7 @@ export default function AuthPanel({
 
                 <PasswordInput
                   label="Nueva contraseña"
-                  placeholder="Mínimo 8 caracteres"
+                  placeholder="Mayúscula, minúscula, número y símbolo"
                   value={resetForm.nueva_contraseña}
                   onChange={(event) =>
                     setResetForm((current) => ({
@@ -1292,6 +1304,10 @@ export default function AuthPanel({
                   }
                   required
                 />
+
+                <p className="text-xs text-text-muted -mt-3">
+                  {PASSWORD_POLICY_HINT}
+                </p>
 
 
                 <PasswordInput

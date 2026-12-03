@@ -6,6 +6,7 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../middleware/request.php';
 require_once __DIR__ . '/../../vendor/autoload.php';
 require_once __DIR__ . '/account_service.php';
+require_once __DIR__ . '/audit_service.php';
 
 use Firebase\JWT\JWT;
 function registerUser(array $body): array
@@ -21,9 +22,11 @@ function registerUser(array $body): array
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         sendJson(['message' => 'El correo electrónico no es válido'], 422);
     }
-    if (strlen($password) < 8) {
-        sendJson(['message' => 'La contraseña debe tener al menos 8 caracteres'], 422);
-    }
+    validatePasswordPolicy($password, [
+        'correo' => $email,
+        'nombre_completo' => $name,
+        'documento_identidad' => $document,
+    ]);
     if ($role !== 1 && $role !== 2) {
         sendJson(['message' => 'El tipo de cuenta no es válido'], 422);
     }
@@ -80,9 +83,15 @@ function registerUser(array $body): array
         ]);
     }
 
+    auditEvent('usuario_registrado', [
+        'id_usuario' => $newUserId,
+        'correo' => $email,
+        'id_rol' => $role,
+        'detalle' => 'Auto-registro desde el formulario público',
+    ]);
+
     return ['id_usuario' => $newUserId, 'message' => '¡Cuenta creada! Ya podés iniciar sesión.'];
 }
-
 function loginUser(array $body): array
 {
     requireFields($body, ['correo', 'contraseña']);
@@ -110,11 +119,25 @@ function loginUser(array $body): array
     $user = $statement->fetch();
 
     if (!$user || !(bool) $user['activo'] || !password_verify((string) $body['contraseña'], $user['contraseña_hash'])) {
+        $motivo = !$user
+            ? 'Usuario inexistente'
+            : (!(bool) $user['activo'] ? 'Cuenta inactiva' : 'Contraseña incorrecta');
+        auditEvent('login_fallido', [
+            'correo' => $email,
+            'resultado' => 'fallo',
+            'detalle' => $motivo,
+        ]);
         sendJson(['message' => 'El correo o la contraseña no coinciden. Probá de nuevo.'], 401);
     }
 
     database()->prepare('UPDATE usuarios SET fecha_ultimo_acceso = NOW() WHERE id_usuario = :id')
         ->execute(['id' => $user['id_usuario']]);
+    auditEvent('login_exitoso', [
+        'id_usuario' => (int) $user['id_usuario'],
+        'correo' => $email,
+        'id_rol' => (int) $user['id_rol'],
+        'detalle' => 'Inicio de sesión correcto',
+    ]);
     unset($user['contraseña_hash']);
 
     $token = issueToken($user);

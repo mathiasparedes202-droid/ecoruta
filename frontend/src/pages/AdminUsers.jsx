@@ -13,6 +13,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { fetchUsers, createUser, updateUser } from '../services/adminService.js';
+import { passwordPolicyError, PASSWORD_POLICY_HINT } from '../lib/passwordPolicy.js';
 
 const ROLE_LABELS = {
   1: 'Comerciante',
@@ -70,6 +71,8 @@ export default function AdminUsers() {
     if (form.documento_identidad.trim().length < 5) e.documento_identidad = 'Documento inválido';
     if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(form.correo.trim())) e.correo = 'Correo inválido';
     if (form.contraseña.length < 8) e.contraseña = 'Mínimo 8 caracteres';
+    const passwordError = passwordPolicyError(form.contraseña);
+    if (passwordError) e.contraseña = passwordError;
     if (!ROLE_LABELS[Number(form.id_rol)]) e.id_rol = 'Elegí un rol';
     if (form.telefono.trim() && !/^\+?[0-9\s-]{7,20}$/.test(form.telefono.trim())) e.telefono = 'Teléfono inválido';
     return e;
@@ -189,9 +192,9 @@ export default function AdminUsers() {
             </label>
             <label>
               Contraseña inicial *
-              <input type="password" value={form.contraseña} onChange={(e) => set('contraseña', e.target.value)} placeholder="Mínimo 8 caracteres" />
+              <input type="password" value={form.contraseña} onChange={(e) => set('contraseña', e.target.value)} placeholder="Mayúscula, minúscula, número y símbolo" />
               {errors.contraseña && <small>{errors.contraseña}</small>}
-              {!errors.contraseña && <small>El usuario deberá cambiarla en su primer inicio de sesión.</small>}
+              {!errors.contraseña && <small>{PASSWORD_POLICY_HINT} El usuario deberá cambiarla en su primer inicio de sesión.</small>}
             </label>
             <label>
               Rol *

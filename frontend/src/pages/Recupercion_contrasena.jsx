@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { requestRecovery, resetAccount } from '../services/accountService.js';
+import { passwordPolicyError, PASSWORD_POLICY_HINT } from '../lib/passwordPolicy.js';
 
 export default function Recupercion_contrasena() {
 	const recoveryToken = new URLSearchParams(window.location.search).get('reset_token') || '';
@@ -26,6 +27,11 @@ export default function Recupercion_contrasena() {
 
 	async function submitReset(event) {
 		event.preventDefault();
+		const passwordError = passwordPolicyError(nuevaContrasena);
+		if (passwordError) {
+			setMessage(passwordError);
+			return;
+		}
 		setLoading(true);
 		setMessage('');
 		try {
@@ -58,6 +64,7 @@ export default function Recupercion_contrasena() {
 				<form onSubmit={submitReset}>
 					<label>Token de recuperación<input value={token} onChange={(event) => setToken(event.target.value)} required /></label>
 					<label>Nueva contraseña<input type="password" value={nuevaContrasena} onChange={(event) => setNuevaContrasena(event.target.value)} required minLength="8" /></label>
+					<p className="auth-description">{PASSWORD_POLICY_HINT}</p>
 					<button className="auth-submit" type="submit" disabled={loading}>{loading ? 'Procesando...' : 'Cambiar contraseña'}</button>
 				</form>
 				{message && <p className="auth-message">{message}</p>}
