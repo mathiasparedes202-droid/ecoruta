@@ -974,6 +974,27 @@ const generarFacturaHtml = async (factura) => {
 
           </section>
 
+          ${
+            (resumen.iva5 || 0) > 0
+              ? `
+          <section class="total-pagar">
+
+            <div class="total-titulo">
+              IVA 5 %
+            </div>
+
+            <div class="total-monto">
+              Gs.
+              ${formatearMoneda(
+                resumen.iva5
+              )}
+            </div>
+
+          </section>
+          `
+              : ""
+          }
+
           <section class="total-pagar">
 
             <div class="total-titulo">

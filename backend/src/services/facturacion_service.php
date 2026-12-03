@@ -335,13 +335,16 @@ function emitirFacturaPorPedido(int $idPedido, string $origen = 'manual', int $u
         $pdo->prepare('UPDATE facturas SET qr_texto = :qr WHERE id_factura = :id')
             ->execute(['qr' => facturaPublicUrl($idFactura), 'id' => $idFactura]);
 
-        // El ítem se guarda con el monto GRAVADO (neto): gravada + IVA = total,
-        // así el desglose de la factura siempre cuadra con el cobro del pedido.
+        // El ítem se guarda con el precio BRUTO (el mismo total que cobra el
+        // pedido), porque el cliente paga ese importe y así "Precio unitario"
+        // coincide con el total del pedido. El IVA no se suma encima: se
+        // extrae del bruto (/11 para 10% y /21 para 5%), y la gravada es
+        // bruto - IVA, de modo que gravada + IVA = total.
         $detalle = 'Servicio de reparto ecológico EcoRuta — pedido #' . $idPedido . ' (' . trim((string) ($p['detalle_paquete'] ?? '')) . ')';
         $pdo->prepare(
             'INSERT INTO factura_items (id_factura, concepto, cantidad, precio_unitario, subtotal, iva_tipo)
              VALUES (:fac, :con, 1, :pre, :sub, 10)'
-        )->execute(['fac' => $idFactura, 'con' => mb_substr($detalle, 0, 200), 'pre' => $iva['gravada_10'], 'sub' => $iva['gravada_10']]);
+        )->execute(['fac' => $idFactura, 'con' => mb_substr($detalle, 0, 200), 'pre' => $total, 'sub' => $total]);
 
         $pdo->prepare(
             "INSERT INTO factura_auditoria (id_factura, accion, id_usuario, detalle) VALUES (:fac, 'emitida', :usr, :det)"
@@ -446,6 +449,60 @@ function historialFacturas(array $f): array
     return $rows;
 }
 
+/**
+ * Deja los ítems con el precio BRUTO que paga el cliente (el total del
+ * pedido). El IVA ya está incluido, así que no se suma: se extrae del bruto
+ * (/11 para 10% y /21 para 5%). También corrige facturas viejas que guardaban
+ * la base neta como precio unitario.
+ */
+function itemsFacturaConBruto(array $fac): array
+{
+    $items = $fac['items'] ?? [];
+    if (!$items) {
+        return $items;
+    }
+
+    $totalR = (int) round((float) ($fac['total'] ?? 0));
+    $iva10R = (int) round((float) ($fac['iva_10'] ?? 0));
+    $iva5R = (int) round((float) ($fac['iva_5'] ?? 0));
+    $exentaR = (int) round((float) ($fac['exenta'] ?? 0));
+    $grav5R = (int) round((float) ($fac['gravada_5'] ?? 0));
+    $grav10R = max(0, $totalR - $iva10R - $iva5R - $exentaR - $grav5R);
+
+    // Si el ítem ya está en bruto, el factor lo lleva a neto; si está en neto,
+    // el factor es 1. En ambos casos se reconstruye un único bruto correcto.
+    $suma10 = 0.0;
+    foreach ($items as $it) {
+        if ((int) ($it['iva_tipo'] ?? 10) === 10) {
+            $suma10 += (float) ($it['subtotal'] ?? 0);
+        }
+    }
+    $factor = ($suma10 > 0 && $grav10R > 0 && abs($suma10 - $grav10R) > 0.01) ? ($grav10R / $suma10) : 1.0;
+
+    $brutos = [];
+    foreach ($items as $idx => $it) {
+        $neto = (float) ($it['subtotal'] ?? 0) * $factor;
+        $iva = (int) ($it['iva_tipo'] ?? 10);
+        $brutos[$idx] = $iva === 10 ? ($neto * 11 / 10) : ($iva === 5 ? ($neto * 21 / 20) : $neto);
+    }
+    // Ajusta la última línea por redondeo para que la suma sea exactamente el total.
+    $ajuste = $totalR - array_sum($brutos);
+    $ultima = array_key_last($brutos);
+    if ($ultima !== null) {
+        $brutos[$ultima] += $ajuste;
+    }
+
+    foreach ($items as $idx => &$it) {
+        $bruto = round((float) $brutos[$idx]);
+        $cantidad = (float) ($it['cantidad'] ?? 1);
+        $it['subtotal'] = $bruto;
+        $it['precio_unitario'] = $cantidad > 0 ? round($bruto / $cantidad) : $bruto;
+    }
+    unset($it);
+
+    return $items;
+}
+
 function facturaConItems(int $idFactura): ?array
 {
     $pdo = database();
@@ -464,6 +521,7 @@ function facturaConItems(int $idFactura): ?array
     $it = $pdo->prepare('SELECT * FROM factura_items WHERE id_factura = :id ORDER BY id_item');
     $it->execute(['id' => $idFactura]);
     $fac['items'] = $it->fetchAll(PDO::FETCH_ASSOC);
+    $fac['items'] = itemsFacturaConBruto($fac);
     $au = $pdo->prepare('SELECT * FROM factura_auditoria WHERE id_factura = :id ORDER BY fecha');
     $au->execute(['id' => $idFactura]);
     $fac['auditoria'] = $au->fetchAll(PDO::FETCH_ASSOC);

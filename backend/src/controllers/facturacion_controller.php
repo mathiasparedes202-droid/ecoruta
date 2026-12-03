@@ -243,6 +243,66 @@ function facturaLogoDataUrl(): ?string
     return null;
 }
 
+/**
+ * Convierte los ítems (ya en BRUTO) al modelo que consume la plantilla:
+ * - precioUnitario = total que paga el cliente por la línea;
+ * - exenta/iva5/iva10 = base neta para el desglose de IVA.
+ * El IVA se EXTRAE del bruto (/11 para 10% y /21 para 5%), nunca se suma.
+ */
+function detallesFacturaDesdeItems(array $items, int $totalR, int $grav10R, int $grav5R, int $exentaR): array
+{
+    $netos = [];
+    $brutos = [];
+    $sumas = [];
+    foreach ($items as $idx => $it) {
+        $bruto = (float) ($it['subtotal'] ?? 0);
+        $iva = (int) ($it['iva_tipo'] ?? 10);
+        $neto = $iva === 10 ? ($bruto * 10 / 11) : ($iva === 5 ? ($bruto * 20 / 21) : $bruto);
+        $netos[$idx] = $neto;
+        $brutos[$idx] = $bruto;
+        $sumas[$iva] = ($sumas[$iva] ?? 0) + $neto;
+    }
+    // Ajuste por redondeo contra la base guardada, para que las columnas de
+    // IVA sumen exactamente la gravada/exenta de la factura.
+    foreach ([10 => $grav10R, 5 => $grav5R, 0 => $exentaR] as $tipo => $base) {
+        $ultimo = null;
+        foreach ($items as $idx => $it) {
+            if ((int) ($it['iva_tipo'] ?? 10) === $tipo) {
+                $ultimo = $idx;
+            }
+        }
+        if ($ultimo !== null && $base > 0 && ($sumas[$tipo] ?? 0) > 0 && abs($sumas[$tipo] - $base) > 0.01) {
+            $netos[$ultimo] += $base - $sumas[$tipo];
+        }
+    }
+    // Cierra la diferencia con la última línea para que la suma de los precios
+    // unitarios coincida EXACTAMENTE con el total de la factura.
+    if ($brutos) {
+        $ultima = array_key_last($brutos);
+        $brutos[$ultima] += $totalR - array_sum($brutos);
+    }
+    $detalles = [];
+    foreach ($items as $idx => $it) {
+        $iva = (int) ($it['iva_tipo'] ?? 10);
+        $cantidad = (float) ($it['cantidad'] ?? 1);
+        $neto = $netos[$idx];
+        $detalles[] = [
+            'idDetalleVenta' => $it['id_item'] ?? null,
+            'idProducto' => null,
+            'cantidad' => $cantidad,
+            'unidadMedida' => 'Servicio',
+            'descripcion' => $it['concepto'] ?? 'Servicio de reparto',
+            'precioUnitario' => $cantidad > 0 ? round($brutos[$idx] / $cantidad) : round($brutos[$idx]),
+            'tipoIva' => $iva,
+            'exenta' => $iva === 0 ? $neto : 0,
+            'iva5' => $iva === 5 ? $neto : 0,
+            'iva10' => $iva === 10 ? $neto : 0,
+            'subtotal' => $neto,
+        ];
+    }
+    return $detalles;
+}
+
 // ---- Motor factura-py (modelo del zip) para HTML/PDF ----
 // Construye el modelo normalizado que espera generate-factura.js
 // ({idVenta, emisor, factura, cliente, detalles[], resumen{}})
@@ -270,32 +330,9 @@ function buildDeliveryFacturaModel(int $idFactura): array
     $descuentoR = 0;
     $grav10R = $importes['gravada10'];
 
-    // Normaliza items: los emitidos antes del fix guardaban el TOTAL (con IVA)
-    // en el ítem; se re-escalan a la gravada real para que las columnas cuadren.
-    $suma10 = 0.0;
-    foreach (($fac['items'] ?? []) as $it) {
-        if ((int) ($it['iva_tipo'] ?? 10) === 10) {
-            $suma10 += (float) ($it['subtotal'] ?? 0);
-        }
-    }
-    $factor = ($suma10 > 0 && $grav10R > 0 && abs($suma10 - $grav10R) > 0.01) ? ($grav10R / $suma10) : 1.0;
-    $detalles = array_map(function ($it) use ($factor) {
-        $sub = (float) ($it['subtotal'] ?? 0) * $factor;
-        $iva = (int) ($it['iva_tipo'] ?? 10);
-        return [
-            'idDetalleVenta' => $it['id_item'] ?? null,
-            'idProducto' => null,
-            'cantidad' => (float) ($it['cantidad'] ?? 1),
-            'unidadMedida' => 'Servicio',
-            'descripcion' => $it['concepto'] ?? 'Servicio de reparto',
-            'precioUnitario' => (float) ($it['precio_unitario'] ?? 0) * $factor,
-            'tipoIva' => $iva,
-            'exenta' => $iva === 0 ? $sub : 0,
-            'iva5' => $iva === 5 ? $sub : 0,
-            'iva10' => $iva === 10 ? $sub : 0,
-            'subtotal' => $sub,
-        ];
-    }, $fac['items'] ?? []);
+    // facturaConItems ya dejó el ítem en BRUTO (el total que paga el cliente).
+    // Acá se separa la base neta para la columna "Valor de venta".
+    $detalles = detallesFacturaDesdeItems($fac['items'] ?? [], $totalR, $grav10R, $grav5R, $exentaR);
 
     return [
         'idVenta' => (int) $fac['id_factura'],
@@ -456,6 +493,8 @@ function facturaHtmlFallback(array $model, bool $paraPantalla = false): string
     // Cuadre de montos: SUBTOTAL (gravado) + IVA - descuento = TOTAL A PAGAR.
     $subtotalGravado = (float) ($res['subtotalExenta'] ?? 0) + (float) ($res['subtotalIva5'] ?? 0) + (float) ($res['subtotalIva10'] ?? 0);
     $descuento = (float) ($res['descuento'] ?? 0);
+    $iva5 = (float) ($res['iva5'] ?? 0);
+    $iva10 = (float) ($res['iva10'] ?? 0);
     $totalIva = (float) ($res['totalLiquidacion'] ?? 0);
     $totalPagar = round($subtotalGravado - $descuento + $totalIva, 0);
     $qrTexto = (string) ($model['qrTexto'] ?? '');
@@ -521,7 +560,8 @@ function facturaHtmlFallback(array $model, bool $paraPantalla = false): string
         . '</tbody></table>'
         . '<section class="tot"><div>SUBTOTAL</div><div>' . $f($subtotalGravado) . '</div></section>'
         . '<section class="tot"><div>DESCUENTO</div><div>' . $f($descuento) . '</div></section>'
-        . '<section class="tot"><div>IVA 10 %</div><div>' . $f($totalIva) . '</div></section>'
+        . ($iva5 > 0 ? '<section class="tot"><div>IVA 5 %</div><div>' . $f($iva5) . '</div></section>' : '')
+        . '<section class="tot"><div>IVA 10 %</div><div>' . $f($iva10) . '</div></section>'
         . '<section class="tot"><div>TOTAL A PAGAR</div><div>' . $f($totalPagar) . '</div></section>'
         . '<div class="letras">SON: ' . facturaEsc(facturaMontoLetras($totalPagar)) . '</div>'
         . '<section class="liq"><div><strong>LIQUIDACIÓN DEL IVA</strong></div>'
